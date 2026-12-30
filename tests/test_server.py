@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import threading
 import time
+import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import chess
 import chess.engine
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from chess_self_coach import server
@@ -399,3 +404,95 @@ def test_update_config_partial(tmp_path):
         assert saved["analysis"]["default_depth"] == 18  # unchanged
     finally:
         server._project_root = original
+
+
+# --- PWA directory resolution ---
+
+
+def test_find_pwa_dir_falls_back_to_bundled(tmp_path, monkeypatch):
+    """_find_pwa_dir returns bundled _pwa dir when repo pwa/ is absent."""
+    missing_repo = tmp_path / "missing" / "pwa"
+    bundled = tmp_path / "_pwa"
+    bundled.mkdir()
+    (bundled / "index.html").write_text("<html></html>")
+
+    monkeypatch.setattr(server, "_REPO_PWA_DIR", missing_repo)
+    monkeypatch.setattr(server, "_BUNDLED_PWA_DIR", bundled)
+    assert server._find_pwa_dir() == bundled
+
+
+def test_find_pwa_dir_prefers_repo_dir(tmp_path, monkeypatch):
+    """_find_pwa_dir prefers repo pwa/ over bundled _pwa/."""
+    repo_pwa = tmp_path / "repo" / "pwa"
+    repo_pwa.mkdir(parents=True)
+    (repo_pwa / "index.html").write_text("<html></html>")
+    bundled = tmp_path / "_pwa"
+    bundled.mkdir()
+    (bundled / "index.html").write_text("<html></html>")
+
+    monkeypatch.setattr(server, "_REPO_PWA_DIR", repo_pwa)
+    monkeypatch.setattr(server, "_BUNDLED_PWA_DIR", bundled)
+    assert server._find_pwa_dir() == repo_pwa
+
+
+def test_find_pwa_dir_returns_none_when_missing(tmp_path, monkeypatch):
+    """_find_pwa_dir returns None when neither location has index.html."""
+    monkeypatch.setattr(server, "_REPO_PWA_DIR", tmp_path / "missing_repo")
+    monkeypatch.setattr(server, "_BUNDLED_PWA_DIR", tmp_path / "missing_bundled")
+    assert server._find_pwa_dir() is None
+
+
+def test_mount_static_serves_from_bundled_fallback(tmp_path, monkeypatch):
+    """_mount_static serves GET / from bundled _pwa when repo pwa/ is absent."""
+    bundled = tmp_path / "_pwa"
+    bundled.mkdir()
+    (bundled / "index.html").write_text("<html><body>bundled</body></html>")
+
+    monkeypatch.setattr(server, "_REPO_PWA_DIR", tmp_path / "missing_repo")
+    monkeypatch.setattr(server, "_BUNDLED_PWA_DIR", bundled)
+
+    test_app = FastAPI()
+    server._mount_static(test_app)
+    resp = TestClient(test_app).get("/")
+    assert resp.status_code == 200
+    assert "bundled" in resp.text
+
+
+def test_mount_static_logs_error_when_missing(tmp_path, monkeypatch, caplog):
+    """_mount_static logs an explicit error when no PWA directory exists."""
+    monkeypatch.setattr(server, "_REPO_PWA_DIR", tmp_path / "missing_repo")
+    monkeypatch.setattr(server, "_BUNDLED_PWA_DIR", tmp_path / "missing_bundled")
+
+    with caplog.at_level("ERROR"):
+        server._mount_static(FastAPI())
+
+    assert "PWA static files not found" in caplog.text
+
+
+def test_wheel_bundles_pwa(tmp_path):
+    """Built wheel includes _pwa static assets."""
+    uv = shutil.which("uv")
+    if not uv:
+        pytest.skip("uv is not available")
+
+    repo_root = Path(__file__).resolve().parent.parent
+    subprocess.run(
+        [uv, "build", "--wheel", "--offline", "--out-dir", str(tmp_path)],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    wheels = list(tmp_path.glob("chess_self_coach-*.whl"))
+    assert len(wheels) == 1
+    with zipfile.ZipFile(wheels[0]) as zf:
+        names = set(zf.namelist())
+
+    for required in (
+        "chess_self_coach/_pwa/index.html",
+        "chess_self_coach/_pwa/app.js",
+        "chess_self_coach/_pwa/sw.js",
+        "chess_self_coach/_pwa/stockfish/stockfish-18-lite-single.wasm",
+    ):
+        assert required in names, f"Missing from wheel: {required}"
