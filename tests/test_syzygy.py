@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -80,7 +81,7 @@ def test_download_syzygy_requires_wget():
 
 
 def test_download_syzygy_calls_wget(tmp_path):
-    """download_syzygy calls wget with correct arguments."""
+    """download_syzygy calls wget with Lichess WDL/DTZ URLs and flat output."""
     with patch("shutil.which", return_value="/usr/bin/wget"), \
          patch("subprocess.run") as mock_run:
         result = download_syzygy(tmp_path)
@@ -91,7 +92,42 @@ def test_download_syzygy_calls_wget(tmp_path):
     assert args[0] == "wget"
     assert "-c" in args
     assert "-r" in args
+    assert "-nd" in args
+    assert "--timeout=15" in args
+    assert "--tries=2" in args
     assert str(tmp_path) in args
+    assert "https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl/" in args
+    assert "https://tablebase.lichess.ovh/tables/standard/3-4-5-dtz/" in args
+
+
+def test_download_syzygy_falls_back_to_secondary_mirror(tmp_path, capsys):
+    """download_syzygy falls back to sesse.net when primary mirror fails."""
+    with patch("shutil.which", return_value="/usr/bin/wget"), \
+         patch(
+             "subprocess.run",
+             side_effect=[subprocess.CalledProcessError(4, "wget"), None],
+         ) as mock_run:
+        result = download_syzygy(tmp_path)
+
+    assert result == tmp_path
+    assert mock_run.call_count == 2
+    fallback_args = mock_run.call_args_list[1][0][0]
+    assert "http://tablebase.sesse.net/syzygy/3-4-5/" in fallback_args
+    captured = capsys.readouterr()
+    assert "tablebase.lichess.ovh" in captured.out
+
+
+def test_download_syzygy_raises_when_all_mirrors_fail(tmp_path):
+    """download_syzygy re-raises CalledProcessError if all mirrors fail."""
+    with patch("shutil.which", return_value="/usr/bin/wget"), \
+         patch(
+             "subprocess.run",
+             side_effect=subprocess.CalledProcessError(4, "wget"),
+         ) as mock_run:
+        with pytest.raises(subprocess.CalledProcessError):
+            download_syzygy(tmp_path)
+
+    assert mock_run.call_count == 2
 
 
 def test_syzygy_status_found(tmp_path):
