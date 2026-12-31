@@ -6,11 +6,21 @@ for use by Stockfish via the SyzygyPath UCI option.
 
 from __future__ import annotations
 
+import logging
 import shutil
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
-_MIRROR = "http://tablebase.sesse.net/syzygy/3-4-5/"
+_log = logging.getLogger(__name__)
+
+_MIRRORS: tuple[tuple[str, ...], ...] = (
+    (
+        "https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl/",
+        "https://tablebase.lichess.ovh/tables/standard/3-4-5-dtz/",
+    ),
+    ("http://tablebase.sesse.net/syzygy/3-4-5/",),
+)
 _DEFAULT_DIR = Path.home() / ".local" / "share" / "syzygy"
 
 # Search paths, checked in order
@@ -61,6 +71,9 @@ def _is_valid_syzygy_dir(path: Path) -> bool:
 def download_syzygy(target_dir: Path | None = None) -> Path:
     """Download 3-5 piece Syzygy tablebases (~1 GB).
 
+    Uses Lichess as the primary mirror and falls back to secondary mirrors
+    if a mirror is unreachable or fails.
+
     Args:
         target_dir: Where to store tables. Defaults to ~/.local/share/syzygy/.
 
@@ -69,7 +82,7 @@ def download_syzygy(target_dir: Path | None = None) -> Path:
 
     Raises:
         FileNotFoundError: If wget is not installed.
-        subprocess.CalledProcessError: If download fails.
+        subprocess.CalledProcessError: If download fails on all mirrors.
     """
     if target_dir is None:
         target_dir = _DEFAULT_DIR
@@ -82,17 +95,29 @@ def download_syzygy(target_dir: Path | None = None) -> Path:
 
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    subprocess.run(
-        [
-            "wget", "-c", "-r", "-np", "-nH", "--cut-dirs=2",
-            "-e", "robots=off", "-A", "*.rtbw,*.rtbz",
-            "-P", str(target_dir),
-            _MIRROR,
-        ],
-        check=True,
-    )
+    last_error: subprocess.CalledProcessError | None = None
+    for idx, urls in enumerate(_MIRRORS):
+        try:
+            subprocess.run(
+                [
+                    "wget", "-c", "-r", "-np", "-nd",
+                    "--timeout=15", "--tries=2",
+                    "-e", "robots=off", "-A", "*.rtbw,*.rtbz",
+                    "-P", str(target_dir),
+                    *urls,
+                ],
+                check=True,
+            )
+            return target_dir
+        except subprocess.CalledProcessError as exc:
+            last_error = exc
+            mirror_host = urlsplit(urls[0]).netloc or urls[0]
+            _log.warning("Syzygy mirror failed (%s): %s", mirror_host, exc)
+            if idx + 1 < len(_MIRRORS):
+                print(f"  ⚠ Mirror failed ({mirror_host}), trying fallback mirror...")
 
-    return target_dir
+    assert last_error is not None
+    raise last_error
 
 
 def syzygy_status(config: dict | None = None) -> dict:

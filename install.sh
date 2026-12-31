@@ -22,6 +22,12 @@ check_homebrew()  { command -v brew &>/dev/null; }
 check_uv()        { command -v uv &>/dev/null; }
 check_stockfish() { command -v stockfish &>/dev/null; }
 check_package()   { uv tool list 2>/dev/null | grep -q "$PACKAGE"; }
+check_syzygy() {
+  local syzygy_dir="$HOME/.local/share/syzygy"
+  [ -d "$syzygy_dir" ] \
+    && [ "$(find "$syzygy_dir" -maxdepth 1 -name '*.rtbw' | wc -l)" -ge 145 ] \
+    && [ "$(find "$syzygy_dir" -maxdepth 1 -name '*.rtbz' | wc -l)" -ge 145 ]
+}
 
 # --- Prompt helper (works with curl | bash) ---
 
@@ -77,8 +83,7 @@ show_dependency_summary() {
   fi
 
   # Syzygy tables
-  local syzygy_dir="$HOME/.local/share/syzygy"
-  if [ -d "$syzygy_dir" ] && ls "$syzygy_dir"/*.rtbw &>/dev/null 2>&1; then
+  if check_syzygy; then
     echo "  ✓ Syzygy endgame tables — already installed"
   else
     echo "  ⬇ Syzygy endgame tables (3-5 pieces, ~1 GB) — will be downloaded"
@@ -173,7 +178,7 @@ install_package() {
 
 install_syzygy() {
   local syzygy_dir="$HOME/.local/share/syzygy"
-  if [ -d "$syzygy_dir" ] && ls "$syzygy_dir"/*.rtbw &>/dev/null; then
+  if check_syzygy; then
     echo "  ✓ Syzygy tables already installed at $syzygy_dir"
     return
   fi
@@ -186,11 +191,17 @@ install_syzygy() {
 
   echo "  Downloading 3-5 piece tables (~1 GB) to $syzygy_dir..."
   mkdir -p "$syzygy_dir"
-  wget -q -c -r -np -nH --cut-dirs=2 -e robots=off -A "*.rtbw,*.rtbz" \
-      -P "$syzygy_dir" http://tablebase.sesse.net/syzygy/3-4-5/ || {
-    echo "  ⚠ Syzygy download failed (analysis will still work via API fallback)"
-    return
-  }
+  if ! wget -q -c -r -np -nd --timeout=15 --tries=2 -e robots=off -A "*.rtbw,*.rtbz" \
+      -P "$syzygy_dir" \
+      https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl/ \
+      https://tablebase.lichess.ovh/tables/standard/3-4-5-dtz/; then
+    echo "  ⚠ Primary Syzygy mirror failed, trying fallback mirror..."
+    wget -q -c -r -np -nd --timeout=15 --tries=2 -e robots=off -A "*.rtbw,*.rtbz" \
+        -P "$syzygy_dir" http://tablebase.sesse.net/syzygy/3-4-5/ || {
+      echo "  ⚠ Syzygy download failed. Retry later with: chess-self-coach syzygy download"
+      return
+    }
+  fi
   echo "  ✓ Syzygy endgame tables installed"
 }
 

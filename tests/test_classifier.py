@@ -6,7 +6,13 @@ Tests classify_move() directly — no Playwright, no browser.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+import zipfile
+from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from chess_self_coach.classifier import classify_move, score_classifier, MIN_SCORE
 
@@ -211,3 +217,67 @@ def test_classifier_score_regression():
     assert result["score"] >= MIN_SCORE, (
         f"Regularized score {result['score']:.3f} dropped below {MIN_SCORE}"
     )
+
+
+def test_find_models_dir_falls_back_to_bundled(tmp_path, monkeypatch):
+    """_find_models_dir falls back to bundled _models when repo models are incomplete/absent."""
+    from chess_self_coach import classifier
+
+    incomplete_repo = tmp_path / "incomplete"
+    incomplete_repo.mkdir()
+    (incomplete_repo / "great_xgb.json").write_text("{}")  # missing great_xgb_meta.json
+
+    bundled = tmp_path / "_models"
+    bundled.mkdir()
+    (bundled / "great_xgb.json").write_text("{}")
+    (bundled / "great_xgb_meta.json").write_text("{}")
+
+    monkeypatch.setattr(classifier, "_MODELS_DIR", incomplete_repo)
+    monkeypatch.setattr(classifier, "_BUNDLED_MODELS_DIR", bundled)
+    assert classifier._find_models_dir() == bundled
+
+
+def test_find_models_dir_prefers_repo_dir(tmp_path, monkeypatch):
+    """_find_models_dir prefers repo data/models/ when both locations have all files."""
+    from chess_self_coach import classifier
+
+    repo_dir = tmp_path / "repo_models"
+    repo_dir.mkdir()
+    (repo_dir / "great_xgb.json").write_text("{}")
+    (repo_dir / "great_xgb_meta.json").write_text("{}")
+
+    bundled = tmp_path / "_models"
+    bundled.mkdir()
+    (bundled / "great_xgb.json").write_text("{}")
+    (bundled / "great_xgb_meta.json").write_text("{}")
+
+    monkeypatch.setattr(classifier, "_MODELS_DIR", repo_dir)
+    monkeypatch.setattr(classifier, "_BUNDLED_MODELS_DIR", bundled)
+    assert classifier._find_models_dir() == repo_dir
+
+
+def test_wheel_bundles_models(tmp_path):
+    """Built wheel includes serialized classifier models under _models."""
+    uv = shutil.which("uv")
+    if not uv:
+        pytest.skip("uv is not available")
+
+    repo_root = Path(__file__).resolve().parent.parent
+    subprocess.run(
+        [uv, "build", "--wheel", "--offline", "--out-dir", str(tmp_path)],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    wheels = list(tmp_path.glob("chess_self_coach-*.whl"))
+    assert len(wheels) == 1
+    with zipfile.ZipFile(wheels[0]) as zf:
+        names = set(zf.namelist())
+
+    for required in (
+        "chess_self_coach/_models/great_xgb.json",
+        "chess_self_coach/_models/great_xgb_meta.json",
+    ):
+        assert required in names, f"Missing from wheel: {required}"

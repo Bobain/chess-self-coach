@@ -57,8 +57,30 @@ _engine: chess.engine.SimpleEngine | None = None
 _engine_lock = asyncio.Lock()
 _sf_path: Path | None = None
 _sf_version: str = "unknown"
+_REPO_PWA_DIR = Path(__file__).resolve().parent.parent.parent / "pwa"
+_BUNDLED_PWA_DIR = Path(__file__).resolve().parent / "_pwa"
+
+
+def _find_pwa_dir() -> Path | None:
+    """Locate the PWA static assets directory.
+
+    Checks the repository root ``pwa/`` directory first (for editable/dev
+    checkouts, regardless of working directory), then falls back to the
+    bundled ``_pwa`` directory inside the installed package wheel.
+
+    Returns:
+        Path to the PWA directory containing ``index.html``, or None if
+        neither location exists.
+    """
+    if (_REPO_PWA_DIR / "index.html").is_file():
+        return _REPO_PWA_DIR
+    if (_BUNDLED_PWA_DIR / "index.html").is_file():
+        return _BUNDLED_PWA_DIR
+    return None
+
+
 _project_root: Path = Path.cwd()
-_pwa_dir: Path = Path.cwd() / "pwa"
+_pwa_dir: Path = _find_pwa_dir() or _REPO_PWA_DIR
 
 
 # --- Lifespan ---
@@ -70,7 +92,7 @@ async def lifespan(app: FastAPI):
     global _engine, _sf_path, _sf_version, _project_root, _pwa_dir
 
     _project_root = _find_project_root()
-    _pwa_dir = _project_root / "pwa"
+    _pwa_dir = _find_pwa_dir() or _REPO_PWA_DIR
 
     try:
         _sf_path = find_stockfish()
@@ -677,9 +699,16 @@ async def service_worker():
 
 def _mount_static(app: FastAPI) -> None:
     """Mount PWA static files. Called after app creation."""
-    pwa_dir = _find_project_root() / "pwa"
-    if pwa_dir.exists():
+    pwa_dir = _find_pwa_dir()
+    if pwa_dir is not None:
         app.mount("/", StaticFiles(directory=str(pwa_dir), html=True), name="pwa")
+    else:
+        _log.error(
+            "PWA static files not found (checked %s and %s). "
+            "Reinstall chess-self-coach or run from the repository root.",
+            _REPO_PWA_DIR,
+            _BUNDLED_PWA_DIR,
+        )
 
 
 _mount_static(app)

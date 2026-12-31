@@ -32,8 +32,40 @@ _log = logging.getLogger(__name__)
 
 _great_model: Any = None
 _great_meta: dict[str, Any] | None = None
-_MODELS_DIR = Path(__file__).parent.parent.parent / "data" / "models"
+_MODELS_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "models"
+_BUNDLED_MODELS_DIR = Path(__file__).resolve().parent / "_models"
 _MISSING_VALUE = -999
+
+
+def _has_model_files(directory: Path) -> bool:
+    """Check whether a directory contains both serialized XGBoost model files.
+
+    Args:
+        directory: Directory to inspect.
+
+    Returns:
+        True if both ``great_xgb.json`` and ``great_xgb_meta.json`` exist.
+    """
+    return (directory / "great_xgb.json").is_file() and (
+        directory / "great_xgb_meta.json"
+    ).is_file()
+
+
+def _find_models_dir() -> Path:
+    """Locate the directory containing serialized classifier models.
+
+    Checks the repository ``data/models`` directory first (for dev checkouts),
+    then falls back to the bundled ``_models`` directory inside the installed
+    package wheel.
+
+    Returns:
+        Path to the models directory.
+    """
+    if _has_model_files(_MODELS_DIR):
+        return _MODELS_DIR
+    if _has_model_files(_BUNDLED_MODELS_DIR):
+        return _BUNDLED_MODELS_DIR
+    return _MODELS_DIR
 
 
 def _load_great_model() -> tuple[Any, dict[str, Any]] | None:
@@ -46,8 +78,9 @@ def _load_great_model() -> tuple[Any, dict[str, Any]] | None:
     if _great_model is not None and _great_meta is not None:
         return _great_model, _great_meta
 
-    model_path = _MODELS_DIR / "great_xgb.json"
-    meta_path = _MODELS_DIR / "great_xgb_meta.json"
+    models_dir = _find_models_dir()
+    model_path = models_dir / "great_xgb.json"
+    meta_path = models_dir / "great_xgb_meta.json"
     if not model_path.exists() or not meta_path.exists():
         return None
 
